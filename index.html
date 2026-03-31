@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Space Shooter</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: 'Courier New', monospace;
+      overflow: hidden;
+    }
+    #gameContainer {
+      position: relative;
+    }
+    canvas {
+      display: block;
+      border: 1px solid #333;
+    }
+    #ui {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 16px;
+      color: #0ff;
+      font-size: 14px;
+      pointer-events: none;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(0,0,0,0.75);
+      color: #fff;
+    }
+    #overlay h1 {
+      font-size: 48px;
+      color: #0ff;
+      text-shadow: 0 0 20px #0ff;
+      margin-bottom: 16px;
+    }
+    #overlay p {
+      font-size: 16px;
+      color: #aaa;
+      margin-bottom: 8px;
+    }
+    #overlay .score-display {
+      font-size: 24px;
+      color: #ff0;
+      margin: 16px 0;
+    }
+    #startBtn {
+      margin-top: 24px;
+      padding: 12px 40px;
+      font-size: 20px;
+      font-family: 'Courier New', monospace;
+      background: transparent;
+      border: 2px solid #0ff;
+      color: #0ff;
+      cursor: pointer;
+      text-transform: uppercase;
+      letter-spacing: 4px;
+      transition: all 0.2s;
+    }
+    #startBtn:hover {
+      background: #0ff;
+      color: #000;
+      box-shadow: 0 0 20px #0ff;
+    }
+    .controls {
+      margin-top: 20px;
+      font-size: 13px;
+      color: #666;
+      text-align: center;
+      line-height: 1.8;
+    }
+  </style>
+</head>
+<body>
+<div id="gameContainer">
+  <canvas id="canvas"></canvas>
+  <div id="ui">
+    <span>SCORE: <span id="scoreDisplay">0</span></span>
+    <span>LEVEL: <span id="levelDisplay">1</span></span>
+    <span>LIVES: <span id="livesDisplay">♥♥♥</span></span>
+  </div>
+  <div id="overlay">
+    <h1>SPACE SHOOTER</h1>
+    <p>銀河を守れ！</p>
+    <div class="score-display" id="finalScore"></div>
+    <button id="startBtn">START</button>
+    <div class="controls">
+      ← → : 移動 &nbsp;|&nbsp; スペース : 発射 &nbsp;|&nbsp; Shift : チャージショット
+    </div>
+  </div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
