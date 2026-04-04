@@ -16,6 +16,20 @@ canvas.width  = W;
 canvas.height = H;
 document.getElementById('gameContainer').style.width = W + 'px';
 
+// ─── Responsive scaling ───────────────────────────────────────
+function scaleGame() {
+  const container = document.getElementById('gameContainer');
+  const scaleX = window.innerWidth  / W;
+  const scaleY = window.innerHeight / (H + 160); // 160px for touch controls
+  const scale  = Math.min(scaleX, scaleY, 1);
+  container.style.transform = `scale(${scale})`;
+  // center vertically
+  const offsetY = Math.max(0, (window.innerHeight - (H + 160) * scale) / 2);
+  container.style.marginTop = offsetY + 'px';
+}
+scaleGame();
+window.addEventListener('resize', scaleGame);
+
 // ─── Audio ───────────────────────────────────────────────────
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
@@ -94,6 +108,83 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Space') e.preventDefault();
 });
 window.addEventListener('keyup', e => { state.keys[e.code] = false; });
+
+// ─── Touch Input ─────────────────────────────────────────────
+const stickArea  = document.getElementById('stickArea');
+const stickKnob  = document.getElementById('stickKnob');
+const shootArea  = document.getElementById('shootArea');
+const chargeRing = document.getElementById('chargeRing');
+
+const STICK_MAX = 40; // px, knob max offset
+const touch = {
+  stickId: null, stickOriginX: 0, stickOriginY: 0, dx: 0, dy: 0,
+  shootId: null, shootStart: 0,
+};
+
+function getAreaPos(e, el) {
+  const rect = el.getBoundingClientRect();
+  return { x: e.clientX - rect.left - rect.width / 2,
+           y: e.clientY - rect.top  - rect.height / 2 };
+}
+
+stickArea.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const t = e.changedTouches[0];
+  touch.stickId = t.identifier;
+  const pos = getAreaPos(t, stickArea);
+  touch.stickOriginX = pos.x; touch.stickOriginY = pos.y;
+  touch.dx = 0; touch.dy = 0;
+}, { passive: false });
+
+stickArea.addEventListener('touchmove', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier !== touch.stickId) continue;
+    const pos = getAreaPos(t, stickArea);
+    const rawX = pos.x - touch.stickOriginX;
+    const rawY = pos.y - touch.stickOriginY;
+    const dist = Math.sqrt(rawX * rawX + rawY * rawY);
+    const clamp = Math.min(dist, STICK_MAX);
+    touch.dx = dist > 0 ? (rawX / dist) * clamp / STICK_MAX : 0;
+    touch.dy = dist > 0 ? (rawY / dist) * clamp / STICK_MAX : 0;
+    // knob visual
+    const kx = (rawX / Math.max(dist, 1)) * Math.min(dist, STICK_MAX);
+    const ky = (rawY / Math.max(dist, 1)) * Math.min(dist, STICK_MAX);
+    stickKnob.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`;
+  }
+}, { passive: false });
+
+function stickEnd(e) {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier === touch.stickId) {
+      touch.stickId = null; touch.dx = 0; touch.dy = 0;
+      stickKnob.style.transform = 'translate(-50%, -50%)';
+    }
+  }
+}
+stickArea.addEventListener('touchend',    stickEnd, { passive: false });
+stickArea.addEventListener('touchcancel', stickEnd, { passive: false });
+
+shootArea.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (touch.shootId !== null) return;
+  touch.shootId = e.changedTouches[0].identifier;
+  touch.shootStart = performance.now();
+  state.keys['_touchCharge'] = true;
+}, { passive: false });
+
+function shootEnd(e) {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier !== touch.shootId) continue;
+    touch.shootId = null;
+    state.keys['_touchCharge'] = false;
+    chargeRing.style.background = 'transparent';
+  }
+}
+shootArea.addEventListener('touchend',    shootEnd, { passive: false });
+shootArea.addEventListener('touchcancel', shootEnd, { passive: false });
 
 startBtn.addEventListener('click', () => {
   audioCtx.resume();
@@ -347,22 +438,31 @@ function update() {
     if (s.level >= 6) spawnEnemy(); // dual spawn
   }
 
-  // player movement
+  // player movement (keyboard + touch stick)
   if (s.keys['ArrowLeft']  || s.keys['KeyA']) p.x -= p.speed;
   if (s.keys['ArrowRight'] || s.keys['KeyD']) p.x += p.speed;
   if (s.keys['ArrowUp']    || s.keys['KeyW']) p.y -= p.speed;
   if (s.keys['ArrowDown']  || s.keys['KeyS']) p.y += p.speed;
+  p.x += touch.dx * p.speed;
+  p.y += touch.dy * p.speed;
   p.x = Math.max(p.w/2, Math.min(W - p.w/2, p.x));
   p.y = Math.max(p.h/2, Math.min(H - p.h/2, p.y));
 
-  // shooting
-  if (s.keys['ShiftLeft'] || s.keys['ShiftRight']) {
+  // shooting (keyboard + touch)
+  // タッチ射撃ボタン長押し → チャージ、離す → 発射
+  const touchCharge = s.keys['_touchCharge'];
+  if (s.keys['ShiftLeft'] || s.keys['ShiftRight'] || touchCharge) {
     p.chargeTime = Math.min(p.chargeTime + 1, 60);
+    // チャージリングのビジュアル更新
+    const pct = p.chargeTime / 60;
+    chargeRing.style.background =
+      `conic-gradient(rgba(255,220,0,0.7) ${pct*360}deg, transparent 0deg)`;
   } else if (p.chargeTime > 0) {
     const charged = p.chargeTime >= 30;
     s.bullets.push({ x: p.x, y: p.y - 20, speed: charged ? 12 : 10, charged, w: charged ? 14 : 4, h: charged ? 14 : 14 });
     if (charged) sfx.charge(); else sfx.shoot();
     p.chargeTime = 0;
+    chargeRing.style.background = 'transparent';
   }
   if ((s.keys['Space'] || s.keys['KeyZ']) && s.shootTimer >= 12) {
     s.shootTimer = 0;
