@@ -53,6 +53,7 @@ const sfx = {
   hit:      () => playTone(200, 'sawtooth', 0.15, 0.25),
   explode:  () => playTone(80,  'sawtooth', 0.4, 0.4),
   levelUp:  () => { playTone(523, 'sine', 0.2, 0.3); setTimeout(() => playTone(659, 'sine', 0.2, 0.3), 150); setTimeout(() => playTone(784, 'sine', 0.3, 0.5), 300); },
+  bossWarning: () => { playTone(110, 'sawtooth', 0.4, 0.5); setTimeout(() => playTone(90, 'sawtooth', 0.6, 0.6), 300); },
   playerHit:() => playTone(150, 'square', 0.3, 0.5),
   gameover: () => {
     playTone(200, 'sawtooth', 0.3, 0.5);
@@ -97,6 +98,13 @@ function initState() {
     keys: {},
     gameOver: false,
     gameOverTimer: 0,
+    // ボス関連
+    bossPhase: false,     // true = ボス戦中
+    bossTriggered: false, // 次のボス出現をトリガー済みか
+    boss: null,
+    bossWarningTimer: 0,  // 警告テキスト表示カウンタ
+    levelUpTimer: 0,      // レベルアップテキスト表示カウンタ
+    nextBossAt: 1800,     // 次にボスが出る frameCount
   };
 }
 
@@ -311,6 +319,190 @@ const ENEMY_TYPES = [
   },
 ];
 
+// ─── Boss definitions ─────────────────────────────────────────
+const BOSS_TYPES = [
+  { // Level 1 ボス: 大型ドラゴン艦
+    w: 80, h: 70, baseHp: 40, score: 3000, color: '#f44',
+    draw(b, t) {
+      ctx.save(); ctx.translate(b.x, b.y);
+      // 本体
+      ctx.fillStyle = '#c00';
+      ctx.beginPath();
+      ctx.moveTo(0, 35); ctx.lineTo(-40, 10); ctx.lineTo(-30, -20);
+      ctx.lineTo(-10, -35); ctx.lineTo(0, -20); ctx.lineTo(10, -35);
+      ctx.lineTo(30, -20); ctx.lineTo(40, 10);
+      ctx.closePath(); ctx.fill();
+      // 翼
+      ctx.fillStyle = '#f44';
+      ctx.beginPath(); ctx.moveTo(-30, 0); ctx.lineTo(-60, 20); ctx.lineTo(-35, -10); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(30, 0);  ctx.lineTo(60, 20);  ctx.lineTo(35, -10);  ctx.closePath(); ctx.fill();
+      // コア（点滅）
+      const pulse = 0.5 + Math.sin(t * 0.08) * 0.5;
+      ctx.fillStyle = `rgba(255,${Math.floor(200*pulse)},0,0.9)`;
+      ctx.beginPath(); ctx.arc(0, -5, 14, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(0, -5, 6, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    },
+    move(b, t) {
+      // 左右往復しながらゆっくり降りてくる
+      b.x = W / 2 + Math.sin(t * 0.02) * (W * 0.35);
+      if (b.y < 120) b.y += 1.2;
+    },
+    shoot(b, p, t, bullets) {
+      // 3方向バースト
+      if (t % 60 === 0) {
+        for (let i = -1; i <= 1; i++) {
+          bullets.push({ x: b.x + i * 20, y: b.y + 35, vx: i * 1.5, vy: 3.5, w: 8, h: 8 });
+        }
+      }
+      // プレイヤー狙い撃ち
+      if (t % 90 === 0) {
+        const dx = p.x - b.x, dy = p.y - b.y;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        bullets.push({ x: b.x, y: b.y + 35, vx: (dx/dist)*4, vy: (dy/dist)*4, w: 8, h: 8 });
+      }
+    },
+  },
+  { // Level 2 ボス: 回転砲台
+    w: 90, h: 80, baseHp: 60, score: 5000, color: '#f80',
+    draw(b, t) {
+      ctx.save(); ctx.translate(b.x, b.y);
+      // 外リング
+      ctx.strokeStyle = '#f80';
+      ctx.lineWidth = 4;
+      ctx.shadowBlur = 15; ctx.shadowColor = '#f80';
+      ctx.beginPath(); ctx.arc(0, 0, 40, 0, Math.PI*2); ctx.stroke();
+      // 回転アーム x4
+      for (let i = 0; i < 4; i++) {
+        const a = t * 0.03 + (i * Math.PI / 2);
+        ctx.save(); ctx.rotate(a);
+        ctx.fillStyle = '#fa4';
+        ctx.fillRect(-5, -40, 10, 20);
+        ctx.restore();
+      }
+      // 中心
+      ctx.fillStyle = '#ff0';
+      ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#f80';
+      ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    },
+    move(b, t) {
+      b.x = W / 2 + Math.sin(t * 0.025) * (W * 0.32);
+      b.y = 110 + Math.sin(t * 0.015) * 30;
+    },
+    shoot(b, p, t, bullets) {
+      // 回転4方向
+      if (t % 45 === 0) {
+        for (let i = 0; i < 4; i++) {
+          const a = (t * 0.03) + (i * Math.PI / 2);
+          bullets.push({ x: b.x, y: b.y, vx: Math.cos(a) * 3.5, vy: Math.sin(a) * 3.5, w: 8, h: 8 });
+        }
+      }
+      // 8方向全方位
+      if (t % 120 === 0) {
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          bullets.push({ x: b.x, y: b.y, vx: Math.cos(a) * 2.5, vy: Math.sin(a) * 2.5, w: 8, h: 8 });
+        }
+      }
+    },
+  },
+  { // Level 3+ ボス: 超巨大戦艦
+    w: 110, h: 90, baseHp: 90, score: 8000, color: '#a0f',
+    draw(b, t) {
+      ctx.save(); ctx.translate(b.x, b.y);
+      // 艦体
+      ctx.fillStyle = '#60a';
+      ctx.beginPath();
+      ctx.moveTo(0, 45); ctx.lineTo(-55, 15); ctx.lineTo(-50, -30);
+      ctx.lineTo(-20, -45); ctx.lineTo(0, -30);
+      ctx.lineTo(20, -45); ctx.lineTo(50, -30); ctx.lineTo(55, 15);
+      ctx.closePath(); ctx.fill();
+      // デコ
+      ctx.fillStyle = '#a0f';
+      ctx.beginPath();
+      ctx.moveTo(0, 30); ctx.lineTo(-40, 5); ctx.lineTo(-30, -20);
+      ctx.lineTo(0, -15); ctx.lineTo(30, -20); ctx.lineTo(40, 5);
+      ctx.closePath(); ctx.fill();
+      // キャノン砲 ×3
+      [-30, 0, 30].forEach(ox => {
+        ctx.fillStyle = '#c8f';
+        ctx.fillRect(ox - 5, 30, 10, 20);
+      });
+      // コア
+      const pulse = 0.5 + Math.sin(t * 0.06) * 0.5;
+      ctx.fillStyle = `rgba(180,0,255,${0.6 + pulse * 0.4})`;
+      ctx.beginPath(); ctx.arc(0, -10, 18, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(0, -10, 7, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    },
+    move(b, t) {
+      b.x = W / 2 + Math.sin(t * 0.018) * (W * 0.3);
+      if (b.y < 130) b.y += 0.8;
+      else b.y = 130 + Math.sin(t * 0.012) * 20;
+    },
+    shoot(b, p, t, bullets) {
+      // 3門同時
+      if (t % 50 === 0) {
+        [-30, 0, 30].forEach(ox => {
+          bullets.push({ x: b.x + ox, y: b.y + 45, vx: 0, vy: 4, w: 8, h: 8 });
+        });
+      }
+      // プレイヤー追尾
+      if (t % 70 === 0) {
+        const dx = p.x - b.x, dy = p.y - b.y;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        for (let i = -1; i <= 1; i++) {
+          bullets.push({ x: b.x, y: b.y + 30, vx: (dx/dist)*3.5 + i*0.8, vy: (dy/dist)*3.5, w: 8, h: 8 });
+        }
+      }
+    },
+  },
+];
+
+function getBossType(level) {
+  return BOSS_TYPES[Math.min(level - 1, BOSS_TYPES.length - 1)];
+}
+
+function spawnBoss() {
+  const s = state;
+  const tpl = getBossType(s.level);
+  const hp = tpl.baseHp + (s.level - 1) * 15;
+  s.boss = {
+    x: W / 2, y: -tpl.h,
+    w: tpl.w, h: tpl.h,
+    hp, maxHp: hp,
+    score: tpl.score,
+    bossTimer: 0,
+    typeIdx: Math.min(s.level - 1, BOSS_TYPES.length - 1),
+  };
+  s.bossPhase = true;
+  s.enemies = []; // 通常敵を一掃
+  s.enemyBullets = [];
+}
+
+function drawBossHpBar(b) {
+  const bw = W - 60, bh = 10;
+  const bx = 30, by = H - 30;
+  ctx.fillStyle = '#300';
+  ctx.fillRect(bx, by, bw, bh);
+  const pct = b.hp / b.maxHp;
+  const r = Math.floor(255);
+  const g = Math.floor(pct * 180);
+  ctx.fillStyle = `rgb(${r},${g},0)`;
+  ctx.fillRect(bx, by, bw * pct, bh);
+  ctx.strokeStyle = '#f44';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, bw, bh);
+  ctx.fillStyle = '#fff';
+  ctx.font = '11px "Courier New"';
+  ctx.textAlign = 'center';
+  ctx.fillText(`BOSS  ${b.hp} / ${b.maxHp}`, W / 2, by - 4);
+}
+
 function spawnEnemy() {
   const lvl   = state.level;
   let pool = [0];
@@ -423,19 +615,74 @@ function update() {
     if (star.y > H) { star.y = 0; star.x = Math.random() * W; }
   }
 
-  // level progression (every 30 seconds = 1800 frames at 60fps)
-  const newLevel = 1 + Math.floor(s.frameCount / 1800);
-  if (newLevel > s.level) {
-    s.level = newLevel;
-    s.spawnInterval = Math.max(50, 90 - (s.level - 1) * 6);
-    sfx.levelUp();
+  // ボス警告・ボス出現トリガー
+  if (!s.bossPhase && !s.bossTriggered && s.frameCount >= s.nextBossAt - 180) {
+    s.bossTriggered = true;
+    s.bossWarningTimer = 180; // 3秒警告
+    sfx.bossWarning();
+  }
+  if (s.bossWarningTimer > 0) {
+    s.bossWarningTimer--;
+    if (s.bossWarningTimer === 0 && !s.bossPhase) {
+      spawnBoss();
+    }
   }
 
-  // spawn enemies
-  if (s.spawnTimer >= s.spawnInterval) {
-    s.spawnTimer = 0;
-    spawnEnemy();
-    if (s.level >= 6) spawnEnemy(); // dual spawn
+  // ボスフェーズ処理
+  if (s.bossPhase && s.boss) {
+    const b = s.boss;
+    b.bossTimer++;
+    const bTpl = BOSS_TYPES[b.typeIdx];
+    bTpl.move(b, b.bossTimer);
+    bTpl.shoot(b, p, b.bossTimer, s.enemyBullets);
+
+    // 弾とボスの衝突
+    s.bullets = s.bullets.filter(bullet => {
+      if (collide(bullet, b)) {
+        b.hp -= bullet.charged ? 3 : 1;
+        spawnParticles(bullet.x, bullet.y, '#ff0', 5);
+        sfx.hit();
+        return false;
+      }
+      return true;
+    });
+
+    // ボス撃破
+    if (b.hp <= 0) {
+      // 大爆発
+      for (let i = 0; i < 6; i++) {
+        setTimeout(() => {
+          spawnParticles(b.x + rand(-40,40), b.y + rand(-30,30), bTpl.color, 25);
+          state.shockwaves.push({ x: b.x + rand(-30,30), y: b.y + rand(-20,20), r: 0, maxR: rand(60,140), life: 1, color: bTpl.color });
+        }, i * 100);
+      }
+      sfx.explode();
+      s.score += b.score * s.level;
+      s.boss = null;
+      s.bossPhase = false;
+      s.bossTriggered = false;
+      // レベルアップ
+      s.level++;
+      s.spawnInterval = Math.max(50, 90 - (s.level - 1) * 6);
+      s.nextBossAt = s.frameCount + 1800;
+      s.levelUpTimer = 180;
+      sfx.levelUp();
+    }
+
+    // ボスとプレイヤーの衝突
+    if (p.invincible === 0 && collide(p, b)) {
+      p.hp--;
+      p.invincible = 120;
+      sfx.playerHit();
+      spawnPlayerHitEffect(p.x, p.y);
+    }
+  } else if (!s.bossPhase) {
+    // 通常フェーズ: 敵スポーン
+    if (s.spawnTimer >= s.spawnInterval) {
+      s.spawnTimer = 0;
+      spawnEnemy();
+      if (s.level >= 6) spawnEnemy();
+    }
   }
 
   // player movement (keyboard + touch stick)
@@ -557,6 +804,9 @@ function update() {
   // hit flash
   if (s.hitFlash > 0) s.hitFlash--;
 
+  // level up timer
+  if (s.levelUpTimer > 0) s.levelUpTimer--;
+
   // update UI
   scoreEl.textContent = s.score;
   levelEl.textContent = s.level;
@@ -603,6 +853,12 @@ function draw() {
     drawHpBar(e);
   }
 
+  // ボス
+  if (s.boss) {
+    BOSS_TYPES[s.boss.typeIdx].draw(s.boss, t);
+    drawBossHpBar(s.boss);
+  }
+
   // player
   drawPlayer(s.player, t);
 
@@ -642,6 +898,43 @@ function draw() {
   if (t % 300 === 0 && t > 0) {
     ctx.fillStyle = 'rgba(0,255,255,0.08)';
     ctx.fillRect(0, 0, W, H);
+  }
+
+  // BOSS WARNING テキスト
+  if (s.bossWarningTimer > 0) {
+    const blink = Math.floor(s.bossWarningTimer / 10) % 2 === 0;
+    if (blink) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, s.bossWarningTimer / 60);
+      // 赤いオーバーレイ
+      ctx.fillStyle = 'rgba(180,0,0,0.18)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.shadowBlur = 30; ctx.shadowColor = '#f00';
+      ctx.fillStyle = '#f44';
+      ctx.font = 'bold 44px "Courier New"';
+      ctx.fillText('⚠ BOSS INCOMING ⚠', W / 2, H / 2 - 20);
+      ctx.font = '18px "Courier New"';
+      ctx.fillStyle = '#faa';
+      ctx.fillText('準備しろ！', W / 2, H / 2 + 20);
+      ctx.restore();
+    }
+  }
+
+  // LEVEL UP テキスト
+  if (s.levelUpTimer > 0) {
+    const alpha = s.levelUpTimer > 120 ? 1 : s.levelUpTimer / 120;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.shadowBlur = 30; ctx.shadowColor = '#ff0';
+    ctx.fillStyle = '#ff0';
+    ctx.font = 'bold 48px "Courier New"';
+    ctx.fillText('LEVEL UP!', W / 2, H / 2 - 24);
+    ctx.font = '22px "Courier New"';
+    ctx.fillStyle = '#0ff';
+    ctx.fillText(`LEVEL  ${s.level}`, W / 2, H / 2 + 20);
+    ctx.restore();
   }
 }
 
