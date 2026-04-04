@@ -54,6 +54,7 @@ const sfx = {
   explode:  () => playTone(80,  'sawtooth', 0.4, 0.4),
   levelUp:  () => { playTone(523, 'sine', 0.2, 0.3); setTimeout(() => playTone(659, 'sine', 0.2, 0.3), 150); setTimeout(() => playTone(784, 'sine', 0.3, 0.5), 300); },
   bossWarning: () => { playTone(110, 'sawtooth', 0.4, 0.5); setTimeout(() => playTone(90, 'sawtooth', 0.6, 0.6), 300); },
+  powerUp: () => { playTone(440, 'sine', 0.1, 0.4); setTimeout(() => playTone(660, 'sine', 0.1, 0.4), 80); setTimeout(() => playTone(880, 'sine', 0.2, 0.5), 160); },
   playerHit:() => playTone(150, 'square', 0.3, 0.5),
   gameover: () => {
     playTone(200, 'sawtooth', 0.3, 0.5);
@@ -75,6 +76,7 @@ function initState() {
       hp: 3,
       invincible: 0,
       chargeTime: 0,
+      powerLevel: 0,
     },
     bullets: [],
     enemyBullets: [],
@@ -98,6 +100,11 @@ function initState() {
     keys: {},
     gameOver: false,
     gameOverTimer: 0,
+    // パワーアップ関連
+    powerLevel: 0,    // 0〜5
+    killCount: 0,     // 総撃破数
+    capsules: [],     // 落下中のカプセル
+    powerUpTimer: 0,  // 取得テキスト表示カウンタ
     // ボス関連
     bossPhase: false,     // true = ボス戦中
     bossTriggered: false, // 次のボス出現をトリガー済みか
@@ -600,6 +607,122 @@ function drawHpBar(e) {
   ctx.fillRect(bx, by, bw * (e.hp / e.maxHp), bh);
 }
 
+// ─── Power-up capsule drawing ────────────────────────────────
+const POWER_COLORS = ['#0f0', '#0ff', '#ff0', '#f80', '#f0f', '#fff'];
+
+function drawCapsule(c) {
+  const col = POWER_COLORS[Math.min(state.player.powerLevel + 1, 5)];
+  const t = state.frameCount;
+  const pulse = 0.5 + Math.sin(t * 0.12) * 0.5;   // 0〜1 で点滅
+  const bob   = Math.sin(t * 0.08) * 4;            // 上下ふわふわ
+
+  ctx.save();
+  ctx.translate(c.x, c.y + bob);
+
+  // 外側オーラリング（大きく点滅）
+  ctx.save();
+  ctx.globalAlpha = 0.3 + pulse * 0.5;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 3;
+  ctx.shadowBlur = 30; ctx.shadowColor = col;
+  ctx.beginPath(); ctx.arc(0, 0, 26 + pulse * 6, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+
+  // 下向き矢印 × 2（取れと示す）
+  ctx.save();
+  ctx.globalAlpha = 0.5 + pulse * 0.5;
+  ctx.fillStyle = col;
+  ctx.shadowBlur = 12; ctx.shadowColor = col;
+  for (const dy of [-6, 4]) {
+    ctx.beginPath();
+    ctx.moveTo(-8, dy); ctx.lineTo(8, dy); ctx.lineTo(0, dy + 8);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+
+  // カプセル本体（大きめ）
+  ctx.shadowBlur = 24; ctx.shadowColor = col;
+  // 背景
+  // col を rgba に変換してグラデーション終端色を作る
+  ctx.fillStyle = col;  // 一時的にセットして parseColor 代わりに使わない
+  const grad = ctx.createLinearGradient(-16, -22, 16, 22);
+  grad.addColorStop(0, 'rgba(0,0,0,0.85)');
+  grad.addColorStop(1, 'rgba(255,255,255,0.15)');
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 3;
+  // roundRect の代わりに arcTo で角丸矩形
+  const rx = -16, ry = -22, rw = 32, rh = 44, rr = 8;
+  ctx.beginPath();
+  ctx.moveTo(rx + rr, ry);
+  ctx.lineTo(rx + rw - rr, ry);
+  ctx.arcTo(rx + rw, ry, rx + rw, ry + rr, rr);
+  ctx.lineTo(rx + rw, ry + rh - rr);
+  ctx.arcTo(rx + rw, ry + rh, rx + rw - rr, ry + rh, rr);
+  ctx.lineTo(rx + rr, ry + rh);
+  ctx.arcTo(rx, ry + rh, rx, ry + rh - rr, rr);
+  ctx.lineTo(rx, ry + rr);
+  ctx.arcTo(rx, ry, rx + rr, ry, rr);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  // P アイコン
+  ctx.shadowBlur = 14; ctx.shadowColor = col;
+  ctx.fillStyle = col;
+  ctx.font = 'bold 22px "Courier New"';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('P', 0, -4);
+
+  // レベル表示
+  ctx.shadowBlur = 0;
+  ctx.font = 'bold 11px "Courier New"';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`Lv${state.player.powerLevel + 1}`, 0, 14);
+
+  ctx.restore();
+}
+
+// パワーレベルに応じた弾発射
+function firePlayerBullets(s, p) {
+  const lv = p.powerLevel;
+  switch (lv) {
+    case 0: // 2連
+      s.bullets.push({ x: p.x - 8, y: p.y - 14, speed: 10, charged: false, w: 4, h: 14 });
+      s.bullets.push({ x: p.x + 8, y: p.y - 14, speed: 10, charged: false, w: 4, h: 14 });
+      break;
+    case 1: // 3連（中央追加）
+      s.bullets.push({ x: p.x - 10, y: p.y - 14, speed: 10, charged: false, w: 4, h: 14 });
+      s.bullets.push({ x: p.x,      y: p.y - 18, speed: 11, charged: false, w: 4, h: 14 });
+      s.bullets.push({ x: p.x + 10, y: p.y - 14, speed: 10, charged: false, w: 4, h: 14 });
+      break;
+    case 2: // 4連（幅広）
+      for (const ox of [-14, -5, 5, 14])
+        s.bullets.push({ x: p.x + ox, y: p.y - 14, speed: 11, charged: false, w: 4, h: 14 });
+      break;
+    case 3: // 5連 + 斜め2発
+      for (const ox of [-16, -8, 0, 8, 16])
+        s.bullets.push({ x: p.x + ox, y: p.y - 14, speed: 11, charged: false, w: 4, h: 14 });
+      s.bullets.push({ x: p.x - 14, y: p.y - 10, speed: 10, charged: false, w: 4, h: 14, vxOverride: -1.2 });
+      s.bullets.push({ x: p.x + 14, y: p.y - 10, speed: 10, charged: false, w: 4, h: 14, vxOverride:  1.2 });
+      break;
+    case 4: // 6連 + 斜め2発 + 太い中央弾
+      for (const ox of [-18, -10, -3, 3, 10, 18])
+        s.bullets.push({ x: p.x + ox, y: p.y - 14, speed: 12, charged: false, w: 4, h: 14 });
+      s.bullets.push({ x: p.x, y: p.y - 20, speed: 13, charged: true, w: 8, h: 18 });
+      s.bullets.push({ x: p.x - 18, y: p.y - 10, speed: 10, charged: false, w: 4, h: 14, vxOverride: -1.5 });
+      s.bullets.push({ x: p.x + 18, y: p.y - 10, speed: 10, charged: false, w: 4, h: 14, vxOverride:  1.5 });
+      break;
+    case 5: // 最大：8連 + 斜め4発 + 大型中央弾
+      for (const ox of [-21, -14, -7, 0, 0, 7, 14, 21])
+        s.bullets.push({ x: p.x + ox, y: p.y - 14, speed: 13, charged: false, w: 4, h: 14 });
+      s.bullets.push({ x: p.x, y: p.y - 22, speed: 15, charged: true, w: 12, h: 20 });
+      for (const [ox, vx] of [[-22, -2], [-14, -1], [14, 1], [22, 2]])
+        s.bullets.push({ x: p.x + ox, y: p.y - 10, speed: 10, charged: false, w: 4, h: 14, vxOverride: vx });
+      break;
+  }
+}
+
 // ─── Update ──────────────────────────────────────────────────
 function update() {
   const s = state;
@@ -672,6 +795,7 @@ function update() {
     // ボスとプレイヤーの衝突
     if (p.invincible === 0 && collide(p, b)) {
       p.hp--;
+      p.powerLevel = Math.max(0, p.powerLevel - 1);
       p.invincible = 120;
       sfx.playerHit();
       spawnPlayerHitEffect(p.x, p.y);
@@ -706,22 +830,30 @@ function update() {
       `conic-gradient(rgba(255,220,0,0.7) ${pct*360}deg, transparent 0deg)`;
   } else if (p.chargeTime > 0) {
     const charged = p.chargeTime >= 30;
-    s.bullets.push({ x: p.x, y: p.y - 20, speed: charged ? 12 : 10, charged, w: charged ? 14 : 4, h: charged ? 14 : 14 });
-    if (charged) sfx.charge(); else sfx.shoot();
+    // パワーレベルに応じた拡散弾 + チャージ弾を重ねて発射
+    firePlayerBullets(s, p);
+    if (charged) {
+      s.bullets.push({ x: p.x, y: p.y - 22, speed: 15, charged: true, w: 14, h: 20 });
+      sfx.charge();
+    } else {
+      sfx.shoot();
+    }
     p.chargeTime = 0;
     chargeRing.style.background = 'transparent';
   }
-  if ((s.keys['Space'] || s.keys['KeyZ']) && s.shootTimer >= 12) {
+  // 連射間隔：パワーレベルが上がるほど速く
+  const shootInterval = Math.max(6, 12 - p.powerLevel * 1.5);
+  if ((s.keys['Space'] || s.keys['KeyZ']) && s.shootTimer >= shootInterval) {
     s.shootTimer = 0;
-    s.bullets.push({ x: p.x - 8, y: p.y - 14, speed: 10, charged: false, w: 4, h: 14 });
-    s.bullets.push({ x: p.x + 8, y: p.y - 14, speed: 10, charged: false, w: 4, h: 14 });
+    firePlayerBullets(s, p);
     sfx.shoot();
   }
 
   // move bullets
   s.bullets = s.bullets.filter(b => {
     b.y -= b.speed;
-    return b.y > -20;
+    if (b.vxOverride) b.x += b.vxOverride;
+    return b.y > -20 && b.x > -20 && b.x < W + 20;
   });
 
   // move enemy bullets
@@ -756,12 +888,18 @@ function update() {
       spawnParticles(e.x, e.y, ENEMY_TYPES[e.typeIdx].color, 20);
       sfx.explode();
       s.score += e.score * s.level;
+      s.killCount++;
+      // 10体撃破ごとにカプセル出現（パワーMAXでも出すが取得しても変化なし）
+      if (s.killCount % 5 === 0) {
+        s.capsules.push({ x: e.x, y: e.y, w: 24, h: 32, speed: 1.8 });
+      }
       return false;
     }
 
     // player-enemy collision
     if (p.invincible === 0 && collide(p, e)) {
       p.hp--;
+      p.powerLevel = Math.max(0, p.powerLevel - 1);
       p.invincible = 120;
       sfx.playerHit();
       spawnPlayerHitEffect(p.x, p.y);
@@ -775,6 +913,7 @@ function update() {
     s.enemyBullets = s.enemyBullets.filter(b => {
       if (collide(b, p)) {
         p.hp--;
+        p.powerLevel = Math.max(0, p.powerLevel - 1);
         p.invincible = 120;
         sfx.playerHit();
         spawnPlayerHitEffect(p.x, p.y);
@@ -806,6 +945,24 @@ function update() {
 
   // level up timer
   if (s.levelUpTimer > 0) s.levelUpTimer--;
+
+  // power up timer
+  if (s.powerUpTimer > 0) s.powerUpTimer--;
+
+  // capsules
+  s.capsules = s.capsules.filter(c => {
+    c.y += c.speed;
+    if (collide(c, p)) {
+      if (p.powerLevel < 5) {
+        p.powerLevel++;
+        sfx.powerUp();
+        s.powerUpTimer = 120;
+        spawnParticles(p.x, p.y, POWER_COLORS[p.powerLevel], 20);
+      }
+      return false;
+    }
+    return c.y < H + 40;
+  });
 
   // update UI
   scoreEl.textContent = s.score;
@@ -858,6 +1015,9 @@ function draw() {
     BOSS_TYPES[s.boss.typeIdx].draw(s.boss, t);
     drawBossHpBar(s.boss);
   }
+
+  // capsules
+  for (const c of s.capsules) drawCapsule(c);
 
   // player
   drawPlayer(s.player, t);
@@ -934,6 +1094,41 @@ function draw() {
     ctx.font = '22px "Courier New"';
     ctx.fillStyle = '#0ff';
     ctx.fillText(`LEVEL  ${s.level}`, W / 2, H / 2 + 20);
+    ctx.restore();
+  }
+
+  // POWER UP 取得テキスト
+  if (s.powerUpTimer > 0) {
+    const alpha = s.powerUpTimer > 80 ? 1 : s.powerUpTimer / 80;
+    const lv = s.player.powerLevel;
+    const col = POWER_COLORS[lv];
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.shadowBlur = 20; ctx.shadowColor = col;
+    ctx.fillStyle = col;
+    ctx.font = 'bold 32px "Courier New"';
+    ctx.fillText('POWER UP!', W / 2, H / 2 + 70);
+    ctx.font = '16px "Courier New"';
+    ctx.fillText(`SHOT Lv${lv}`, W / 2, H / 2 + 96);
+    ctx.restore();
+  }
+
+  // パワーレベルインジケーター（左下）
+  {
+    const lv = s.player.powerLevel;
+    const col = POWER_COLORS[lv];
+    ctx.save();
+    ctx.font = '11px "Courier New"';
+    ctx.fillStyle = '#666';
+    ctx.textAlign = 'left';
+    ctx.fillText('SHOT', 10, H - 46);
+    for (let i = 0; i < 5; i++) {
+      ctx.fillStyle = i < lv ? col : '#333';
+      ctx.shadowBlur = i < lv ? 6 : 0;
+      ctx.shadowColor = col;
+      ctx.fillRect(10 + i * 16, H - 38, 12, 8);
+    }
     ctx.restore();
   }
 }
